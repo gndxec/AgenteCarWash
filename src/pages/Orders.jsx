@@ -1,13 +1,22 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getOrders } from '../api/agent';
+import { API_BASE_URL } from '../api/client';
+import { asList } from '../api/lists';
 
 const STATUS_LABELS = {
   pending:   { label: 'Pendiente',  cls: 'badge-yellow' },
   confirmed: { label: 'Confirmado', cls: 'badge-green'  },
+  paid:      { label: 'Pagado',     cls: 'badge-green'  },
+  in_process: { label: 'En proceso', cls: 'badge-blue'  },
   cancelled: { label: 'Cancelado',  cls: 'badge-red'    },
   completed: { label: 'Completado', cls: 'badge-green'  },
 };
+
+function mediaUrl(path) {
+  if (!path) return '';
+  return `${API_BASE_URL}${path}`;
+}
 
 export default function Orders() {
   const [orders, setOrders] = useState([]);
@@ -17,7 +26,7 @@ export default function Orders() {
 
   useEffect(() => {
     getOrders()
-      .then(r => setOrders(r.data.results ?? r.data))
+      .then(r => setOrders(asList(r.data)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -28,11 +37,12 @@ export default function Orders() {
     </>
   );
 
+  const orderList = asList(orders);
   const stats = {
-    total: orders.length,
-    confirmed: orders.filter(o => o.status === 'confirmed').length,
-    pending: orders.filter(o => o.status === 'pending').length,
-    revenue: orders.filter(o => o.status === 'confirmed').reduce((a, o) => a + parseFloat(o.total || 0), 0).toFixed(2),
+    total: orderList.length,
+    confirmed: orderList.filter(o => o.status === 'confirmed').length,
+    pending: orderList.filter(o => o.status === 'pending').length,
+    revenue: orderList.filter(o => o.status === 'confirmed').reduce((a, o) => a + parseFloat(o.total || 0), 0).toFixed(2),
   };
 
   return (
@@ -55,10 +65,10 @@ export default function Orders() {
                   <tr><th>#</th><th>Conv.</th><th>Estado</th><th>Total</th><th>Cita</th><th>Voucher</th></tr>
                 </thead>
                 <tbody>
-                  {orders.length === 0 && (
+                  {orderList.length === 0 && (
                     <tr><td colSpan={6} style={{ textAlign: 'center', padding: 32, color: 'var(--gray-400)' }}>Sin pedidos</td></tr>
                   )}
-                  {orders.map(o => {
+                  {orderList.map(o => {
                     const cfg = STATUS_LABELS[o.status] || { label: o.status, cls: 'badge-gray' };
                     const slot = o.assigned_slot_detail;
                     return (
@@ -84,7 +94,7 @@ export default function Orders() {
                         </td>
                         <td>
                           {o.payment_voucher
-                            ? <a href={`http://localhost:8000${o.payment_voucher}`} target="_blank" rel="noreferrer" className="btn btn-outline btn-sm">Ver</a>
+                            ? <a href={mediaUrl(o.payment_voucher)} target="_blank" rel="noreferrer" className="btn btn-outline btn-sm">Ver</a>
                             : <span style={{ color: 'var(--gray-400)', fontSize: '.8rem' }}>—</span>
                           }
                         </td>
@@ -164,7 +174,7 @@ export default function Orders() {
                   <div className="detail-section">
                     <h5>Comprobante</h5>
                     <img
-                      src={`http://localhost:8000${selected.payment_voucher}`}
+                      src={mediaUrl(selected.payment_voucher)}
                       alt="Comprobante"
                       style={{ width: '100%', borderRadius: 8, border: '1px solid var(--gray-200)' }}
                     />

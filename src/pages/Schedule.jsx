@@ -1,134 +1,197 @@
-import { useEffect, useState } from 'react';
-import { getSlots } from '../api/agent';
-import { format, addDays, startOfWeek } from 'date-fns';
+import { useEffect, useMemo, useState } from 'react';
+import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
+import { getAvailableSlots, getProducts } from '../api/agent';
+import { asList } from '../api/lists';
 
-function weekDays(base) {
-  const mon = startOfWeek(base, { weekStartsOn: 1 });
-  return Array.from({ length: 7 }, (_, i) => addDays(mon, i));
+function todayKey() {
+  return format(new Date(), 'yyyy-MM-dd');
+}
+
+function formatApiError(err, fallback = 'Error procesando la solicitud') {
+  const data = err?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string') return data.slice(0, 180);
+  if (data.detail) return String(data.detail);
+  return Object.entries(data)
+    .map(([field, messages]) => {
+      const text = Array.isArray(messages) ? messages.join(', ') : String(messages);
+      return `${field}: ${text}`;
+    })
+    .join(' | ');
 }
 
 export default function Schedule() {
-  const [slots, setSlots]   = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [weekBase, setWeekBase] = useState(new Date());
+  const [products, setProducts] = useState([]);
+  const [serviceId, setServiceId] = useState('');
+  const [selectedDate, setSelectedDate] = useState(todayKey());
+  const [availability, setAvailability] = useState(null);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [error, setError] = useState(null);
 
-  const load = () => {
-    setLoading(true);
-    getSlots()
-      .then(r => setSlots(r.data.results ?? r.data))
-      .finally(() => setLoading(false));
-  };
+  useEffect(() => {
+    async function loadProducts() {
+      try {
+        setLoadingProducts(true);
+        const response = await getProducts();
+        const list = asList(response.data).filter(product => product.is_active && product.service_id);
+        setProducts(list);
+        if (list.length) setServiceId(list[0].service_id);
+      } catch (err) {
+        console.error(err);
+        setError(formatApiError(err, 'Error cargando servicios'));
+      } finally {
+        setLoadingProducts(false);
+      }
+    }
 
-  useEffect(() => { load(); }, []);
+    loadProducts();
+  }, []);
 
-  const days = weekDays(weekBase);
+  useEffect(() => {
+    if (!serviceId || !selectedDate) return;
+    loadAvailability();
+  }, [serviceId, selectedDate]);
 
-  const slotsByDate = slots.reduce((acc, s) => {
-    acc[s.date] = acc[s.date] || [];
-    acc[s.date].push(s);
-    return acc;
-  }, {});
+  async function loadAvailability() {
+    try {
+      setLoadingSlots(true);
+      setError(null);
+      const response = await getAvailableSlots({
+        date: selectedDate,
+        service_id: serviceId,
+      });
+      setAvailability(response.data);
+    } catch (err) {
+      console.error(err);
+      setAvailability(null);
+      setError(formatApiError(err, 'Error consultando disponibilidad GPLux'));
+    } finally {
+      setLoadingSlots(false);
+    }
+  }
 
-  if (loading) return (
-    <>
-      <div className="topbar"><span className="topbar-title">Horario</span></div>
-      <div className="page-body"><div className="loading-center"><div className="spinner" /></div></div>
-    </>
+  const selectedProduct = useMemo(
+    () => products.find(product => product.service_id === serviceId),
+    [products, serviceId],
   );
+  const allSlots = availability?.all_slots || [];
+  const availableSlots = allSlots.filter(slot => slot.available);
+  const selectedDateLabel = format(new Date(`${selectedDate}T00:00:00`), 'EEEE d MMMM yyyy', { locale: es });
+
+  if (loadingProducts) {
+    return (
+      <>
+        <div className="topbar"><span className="topbar-title">Horario</span></div>
+        <div className="page-body"><div className="loading-center"><div className="spinner" /></div></div>
+      </>
+    );
+  }
 
   return (
     <>
       <div className="topbar">
-        <span className="topbar-title">Horario de atención</span>
-        <button className="btn btn-outline btn-sm" onClick={load}>↻ Actualizar</button>
+        <span className="topbar-title">Horarios GPLux</span>
+        <button className="btn btn-outline btn-sm" onClick={loadAvailability} disabled={!serviceId || loadingSlots}>
+          {loadingSlots ? 'Consultando...' : 'Actualizar'}
+        </button>
       </div>
+
       <div className="page-body">
-        <div className="calendar-nav">
-          <button className="btn btn-outline btn-sm" onClick={() => setWeekBase(d => addDays(d, -7))}>‹ Anterior</button>
-          <h3>
-            {format(days[0], 'd MMM', { locale: es })} – {format(days[6], 'd MMM yyyy', { locale: es })}
-          </h3>
-          <button className="btn btn-outline btn-sm" onClick={() => setWeekBase(d => addDays(d, 7))}>Siguiente ›</button>
-        </div>
+        {error && <div className="alert alert-error" style={{ marginBottom: 20 }}>{error}</div>}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 10 }}>
-          {days.map(day => {
-            const key = format(day, 'yyyy-MM-dd');
-            const daySlots = slotsByDate[key] || [];
-            const isToday = key === format(new Date(), 'yyyy-MM-dd');
-            return (
-              <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{
-                  padding: '8px 10px', textAlign: 'center', borderRadius: 8,
-                  background: isToday ? 'var(--primary)' : 'var(--gray-100)',
-                  color: isToday ? '#fff' : 'var(--gray-700)',
-                  fontWeight: 600, fontSize: '.8rem',
-                }}>
-                  <div style={{ textTransform: 'uppercase', fontSize: '.7rem', opacity: .8 }}>
-                    {format(day, 'EEE', { locale: es })}
-                  </div>
-                  <div style={{ fontSize: '1.2rem', fontWeight: 700 }}>{format(day, 'd')}</div>
-                </div>
-
-                {daySlots.length === 0 ? (
-                  <div style={{ fontSize: '.75rem', color: 'var(--gray-400)', textAlign: 'center', padding: '8px 0' }}>
-                    Sin slots
-                  </div>
-                ) : (
-                  daySlots.map(s => {
-                    const pct = s.max_orders > 0 ? (s.current_orders / s.max_orders) : 0;
-                    const full = s.current_orders >= s.max_orders;
-                    const barCls = pct >= 1 ? 'high' : pct >= 0.7 ? 'med' : 'low';
-                    return (
-                      <div key={s.id} className={`slot-card ${full ? 'full' : 'available'}`}>
-                        <div className="slot-time">{s.start_time.slice(0,5)}<span style={{ fontSize: '.7rem', fontWeight: 400, color: 'var(--gray-400)' }}> – {s.end_time.slice(0,5)}</span></div>
-                        <div className="slot-bar-wrap">
-                          <div className={`slot-bar ${barCls}`} style={{ width: `${Math.round(pct * 100)}%` }} />
-                        </div>
-                        <div className="slot-counts">{s.current_orders} / {s.max_orders} citas {full && '· Lleno'}</div>
-                      </div>
-                    );
-                  })
-                )}
+        <div className="card form-card" style={{ marginBottom: 24 }}>
+          <div className="card-body">
+            <div className="form-heading">
+              <div>
+                <h3>Consulta de disponibilidad</h3>
+                <p>Elige servicio y fecha para traer slots disponibles desde GPLux.</p>
               </div>
-            );
-          })}
-        </div>
-
-        {/* List view */}
-        <div className="card" style={{ marginTop: 24 }}>
-          <div className="card-header"><h3>Todos los slots ({slots.length})</h3></div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>ID</th><th>Fecha</th><th>Inicio</th><th>Fin</th><th>Citas</th><th>Disponibles</th><th>Estado</th></tr>
-              </thead>
-              <tbody>
-                {slots.map(s => {
-                  const full = s.current_orders >= s.max_orders;
-                  const pct  = s.max_orders > 0 ? s.current_orders / s.max_orders : 0;
-                  return (
-                    <tr key={s.id}>
-                      <td>#{s.id}</td>
-                      <td>{s.date}</td>
-                      <td>{s.start_time.slice(0,5)}</td>
-                      <td>{s.end_time.slice(0,5)}</td>
-                      <td>{s.current_orders} / {s.max_orders}</td>
-                      <td>{s.max_orders - s.current_orders}</td>
-                      <td>
-                        <span className={`badge ${full ? 'badge-red' : pct >= .7 ? 'badge-yellow' : 'badge-green'}`}>
-                          {full ? 'Lleno' : pct >= .7 ? 'Casi lleno' : 'Disponible'}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+              <span className="form-pill">{serviceId || 'Sin servicio'}</span>
+            </div>
+            <div className="form-shell">
+              <div className="form-grid">
+              <label className="form-field">Servicio
+                <select className="input" value={serviceId} onChange={event => setServiceId(event.target.value)}>
+                  {products.length === 0 && <option value="">Sin servicios con service_id</option>}
+                  {products.map(product => (
+                    <option key={product.id} value={product.service_id}>
+                      {product.name} · {product.service_id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">Fecha
+                <input className="input" type="date" value={selectedDate} onChange={event => setSelectedDate(event.target.value)} />
+              </label>
+              <div className="form-section">
+                <div style={{ fontSize: '.75rem', color: 'var(--gray-500)', marginBottom: 6 }}>Consulta actual</div>
+                <div style={{ fontWeight: 700 }}>{selectedProduct?.name || 'Selecciona un servicio'}</div>
+                <div style={{ fontSize: '.82rem', color: 'var(--gray-500)' }}>{selectedDateLabel}</div>
+              </div>
+              </div>
+            </div>
           </div>
         </div>
+
+        {availability && (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginBottom: 24 }}>
+              <Metric label="Fecha" value={availability.date} />
+              <Metric label="Duración" value={`${availability.service_duration_minutes || 0} min`} />
+              <Metric label="Personal trabajando" value={availability.working_employees_count || 0} />
+              <Metric label="Horarios disponibles" value={availableSlots.length} />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 12, marginBottom: 24 }}>
+              {allSlots.map(slot => (
+                <div key={slot.time} className={`slot-card ${slot.available ? 'available' : 'full'}`}>
+                  <div className="slot-time">{slot.time}</div>
+                  <div className="slot-counts">
+                    {slot.available ? `${slot.available_employee_count || 0} personal disponible` : 'No disponible'}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="card">
+              <div className="card-header"><h3>Slots GPLux ({allSlots.length})</h3></div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Hora</th><th>Personal disponible</th><th>Estado</th></tr>
+                  </thead>
+                  <tbody>
+                    {allSlots.map(slot => (
+                      <tr key={slot.time}>
+                        <td>{slot.time}</td>
+                        <td>{slot.available_employee_count || 0}</td>
+                        <td>
+                          <span className={`badge ${slot.available ? 'badge-green' : 'badge-red'}`}>
+                            {slot.available ? 'Disponible' : 'No disponible'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </>
+  );
+}
+
+function Metric({ label, value }) {
+  return (
+    <div className="card">
+      <div className="card-body" style={{ padding: 16 }}>
+        <div style={{ fontSize: '.75rem', color: 'var(--gray-500)', marginBottom: 6 }}>{label}</div>
+        <div style={{ fontSize: '1.25rem', fontWeight: 800 }}>{value}</div>
+      </div>
+    </div>
   );
 }

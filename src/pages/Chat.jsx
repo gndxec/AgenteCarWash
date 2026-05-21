@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   getConversations, getConversation, createConversation,
-  sendMessage, uploadVoucher,
+  sendMessage, sendManualReply, uploadVoucher,
 } from '../api/agent';
+import { asList } from '../api/lists';
 import StateBadge from '../components/StateBadge';
 
 function formatTime(iso) {
@@ -13,6 +14,28 @@ function formatTime(iso) {
 function formatDate(iso) {
   if (!iso) return '';
   return new Date(iso).toLocaleDateString('es-EC', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+function formatDateTime(iso) {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString('es-EC', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+function minutesSince(iso) {
+  if (!iso) return null;
+  return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+}
+function elapsedLabel(iso) {
+  const mins = minutesSince(iso);
+  if (mins === null) return '—';
+  if (mins < 1) return 'ahora';
+  if (mins < 60) return `hace ${mins} min`;
+  const hours = Math.floor(mins / 60);
+  const rest = mins % 60;
+  return rest ? `hace ${hours}h ${rest}m` : `hace ${hours}h`;
 }
 
 // Renderiza **negrita** y saltos de línea
@@ -45,7 +68,7 @@ export default function Chat() {
   const messagesEndRef = useRef(null);
 
   const loadConversations = useCallback(() => {
-    getConversations().then(r => setConvs(r.data.results ?? r.data));
+    getConversations().then(r => setConvs(asList(r.data)));
   }, []);
 
   useEffect(() => { loadConversations(); }, [loadConversations]);
@@ -83,28 +106,46 @@ export default function Chat() {
     }
   };
 
-  const handleSend = async () => {
+  const handleSend = async (mode = 'agent') => {
     if (!input.trim() || !active || sending) return;
     const text = input.trim();
     setInput('');
     setSending(true);
-    // Optimistic
     setActive(prev => ({
-      ...prev,
-      messages: [...prev.messages, { id: Date.now(), role: 'user', content: text, created_at: new Date().toISOString() }],
-    }));
-    try {
-      const r = await sendMessage(active.id, text);
-      const reply = r.data.message;
-      const newState = r.data.state;
-      setActive(prev => ({
         ...prev,
-        state: newState,
         messages: [
-          ...prev.messages,
-          { id: Date.now() + 1, role: 'assistant', content: reply, created_at: new Date().toISOString() },
+          ...asList(prev.messages),
+          {
+            id: Date.now(),
+            role: mode === 'human' ? 'assistant' : 'user',
+            content: mode === 'human' ? `[Humano] ${text}` : text,
+            created_at: new Date().toISOString(),
+          },
         ],
       }));
+    try {
+      const r = mode === 'human'
+        ? await sendManualReply(active.id, text)
+        : await sendMessage(active.id, text);
+      const reply = r.data.message;
+      const newState = r.data.state;
+      if (mode === 'agent') {
+        setActive(prev => ({
+          ...prev,
+          state: newState,
+          messages: [
+            ...asList(prev.messages),
+            { id: Date.now() + 1, role: 'assistant', content: reply, created_at: new Date().toISOString() },
+          ],
+        }));
+      } else {
+        setAlert({
+          type: r.data.sent_to_whatsapp ? 'success' : 'danger',
+          msg: r.data.sent_to_whatsapp
+            ? 'Respuesta humana enviada por WhatsApp.'
+            : 'Respuesta registrada, pero no pudo enviarse por WhatsApp.',
+        });
+      }
       loadConversations();
     } catch (e) {
       setAlert({ type: 'danger', msg: 'Error al enviar mensaje' });
@@ -133,6 +174,10 @@ export default function Chat() {
 
   const needsVoucher = active && ['slot_reserved', 'payment_pending'].includes(active.state);
   const isCompleted  = active?.state === 'completed';
+  const conversationList = asList(convs);
+  const messageList = asList(active?.messages);
+  const activeElapsedMinutes = minutesSince(active?.updated_at);
+  const reminderDue = active && active.state !== 'completed' && activeElapsedMinutes !== null && activeElapsedMinutes >= 5;
 
   return (
     <>
@@ -188,7 +233,10 @@ export default function Chat() {
                   <p>Sin conversaciones</p>
                 </div>
               )}
-              {[...convs].reverse().map(c => (
+              {conversationList.map(c => {
+                const elapsedMinutes = minutesSince(c.updated_at);
+                const isDue = c.state !== 'completed' && elapsedMinutes !== null && elapsedMinutes >= 5;
+                return (
                 <div
                   key={c.id}
                   className={`conv-item${active?.id === c.id ? ' active' : ''}`}
@@ -203,10 +251,18 @@ export default function Chat() {
                   </div>
                   <div className="conv-item-footer" style={{ marginTop: 6 }}>
                     <StateBadge state={c.state} />
-                    <span style={{ fontSize: '.7rem', color: 'var(--gray-400)' }}>{formatDate(c.updated_at)}</span>
+                    <span style={{ fontSize: '.7rem', color: isDue ? 'var(--warning)' : 'var(--gray-400)', fontWeight: isDue ? 700 : 500 }}>
+                      {formatTime(c.updated_at)} · {elapsedLabel(c.updated_at)}
+                    </span>
                   </div>
+                  {isDue && (
+                    <div style={{ marginTop: 6, fontSize: '.7rem', color: 'var(--warning)', fontWeight: 700 }}>
+                      Recordatorio pendiente
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -227,6 +283,10 @@ export default function Chat() {
                   <div className="chat-header-info">
                     <h4>{active.prospect?.name || `Conversación #${active.id}`}</h4>
                     <p>{active.prospect?.phone || ''} {active.prospect?.address ? `· ${active.prospect.address}` : ''}</p>
+                    <p>
+                      Última actividad: {formatDateTime(active.updated_at)} · {elapsedLabel(active.updated_at)}
+                      {reminderDue ? ' · recordatorio pendiente' : ''}
+                    </p>
                   </div>
                   <div className="chat-header-meta">
                     <StateBadge state={active.state} />
@@ -237,12 +297,12 @@ export default function Chat() {
                 </div>
 
                 <div className="messages-area">
-                  {active.messages.length === 0 && (
+                  {messageList.length === 0 && (
                     <div className="empty-state" style={{ padding: 24 }}>
                       <p>Escribe el primer mensaje para iniciar</p>
                     </div>
                   )}
-                  {active.messages.map(msg => (
+                  {messageList.map(msg => (
                     <div key={msg.id} className={`msg-bubble ${msg.role}`}>
                       <div className="bubble-content" style={{ whiteSpace: 'pre-wrap' }}>{renderMessage(msg.content)}</div>
                       <div className="bubble-time">{formatTime(msg.created_at)}</div>
@@ -295,10 +355,13 @@ export default function Chat() {
                     disabled={isCompleted || sending}
                     value={input}
                     onChange={e => setInput(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend('agent'); } }}
                   />
-                  <button className="btn btn-primary" disabled={!input.trim() || sending || isCompleted} onClick={handleSend}>
-                    {sending ? '…' : '↑'}
+                  <button className="btn btn-outline" disabled={!input.trim() || sending || isCompleted} onClick={() => handleSend('human')}>
+                    Humano
+                  </button>
+                  <button className="btn btn-primary" disabled={!input.trim() || sending || isCompleted} onClick={() => handleSend('agent')}>
+                    {sending ? '…' : 'Agente'}
                   </button>
                 </div>
               </>
@@ -324,7 +387,11 @@ export default function Chat() {
                 <div className="detail-row"><span className="detail-key">Estado</span><span className="detail-val"><StateBadge state={active.state} /></span></div>
                 <div className="detail-row"><span className="detail-key">Interés</span><span className="detail-val">{active.interest_level}</span></div>
                 <div className="detail-row"><span className="detail-key">Cobertura</span><span className="detail-val">{active.coverage_available === null ? '—' : active.coverage_available ? '✅ Sí' : '❌ No'}</span></div>
-                <div className="detail-row"><span className="detail-key">Creada</span><span className="detail-val">{formatDate(active.created_at)}</span></div>
+                <div className="detail-row"><span className="detail-key">Creada</span><span className="detail-val">{formatDateTime(active.created_at)}</span></div>
+                <div className="detail-row"><span className="detail-key">Última actividad</span><span className="detail-val">{formatDateTime(active.updated_at)}</span></div>
+                <div className="detail-row"><span className="detail-key">Tiempo sin avance</span><span className="detail-val">{elapsedLabel(active.updated_at)}</span></div>
+                <div className="detail-row"><span className="detail-key">Último recordatorio</span><span className="detail-val">{active.last_reminder_at ? `${formatDateTime(active.last_reminder_at)} · ${elapsedLabel(active.last_reminder_at)}` : '—'}</span></div>
+                <div className="detail-row"><span className="detail-key">Recordatorios</span><span className="detail-val">{active.reminder_count || 0}</span></div>
               </div>
 
               <hr className="divider" />
@@ -333,15 +400,15 @@ export default function Chat() {
                 <h5>Mensajes</h5>
                 <div className="detail-row">
                   <span className="detail-key">Total</span>
-                  <span className="detail-val">{active.messages.length}</span>
+                  <span className="detail-val">{messageList.length}</span>
                 </div>
                 <div className="detail-row">
                   <span className="detail-key">Usuario</span>
-                  <span className="detail-val">{active.messages.filter(m => m.role === 'user').length}</span>
+                  <span className="detail-val">{messageList.filter(m => m.role === 'user').length}</span>
                 </div>
                 <div className="detail-row">
                   <span className="detail-key">Agente</span>
-                  <span className="detail-val">{active.messages.filter(m => m.role === 'assistant').length}</span>
+                  <span className="detail-val">{messageList.filter(m => m.role === 'assistant').length}</span>
                 </div>
               </div>
             </div>

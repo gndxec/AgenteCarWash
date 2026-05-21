@@ -1,29 +1,30 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getConversations, getSlots, getOrders } from '../api/agent';
+import { getConversations, getSlots } from '../api/agent';
+import { asList } from '../api/lists';
 import StateBadge from '../components/StateBadge';
 
 export default function Dashboard() {
   const [convs, setConvs]   = useState([]);
   const [slots, setSlots]   = useState([]);
-  const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
   useEffect(() => {
-    Promise.all([getConversations(), getSlots(), getOrders()])
-      .then(([c, s, o]) => {
-        setConvs(c.data.results ?? c.data);
-        setSlots(s.data.results ?? s.data);
-        setOrders(o.data.results ?? o.data);
+    Promise.all([getConversations(), getSlots()])
+      .then(([c, s]) => {
+        setConvs(asList(c.data));
+        setSlots(asList(s.data));
       })
       .finally(() => setLoading(false));
   }, []);
 
-  const total     = convs.length;
-  const active    = convs.filter(c => !['completed','no_coverage','no_interest'].includes(c.state)).length;
-  const completed = convs.filter(c => c.state === 'completed').length;
-  const slotsAvail = slots.filter(s => s.current_orders < s.max_orders).length;
+  const conversationList = asList(convs);
+  const slotList = asList(slots);
+  const total     = conversationList.length;
+  const active    = conversationList.filter(c => !['completed','no_coverage','no_interest'].includes(c.state)).length;
+  const completed = conversationList.filter(c => c.state === 'completed').length;
+  const slotsAvail = slotList.filter(s => s.current_orders < s.max_orders).length;
 
   if (loading) return (
     <>
@@ -75,7 +76,7 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {convs.slice(0, 8).map(c => (
+                  {conversationList.slice(0, 8).map(c => (
                     <tr key={c.id} className="clickable-row" onClick={() => navigate(`/chat/${c.id}`)}>
                       <td><strong>#{c.id}</strong></td>
                       <td style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -89,7 +90,7 @@ export default function Dashboard() {
                       </td>
                     </tr>
                   ))}
-                  {convs.length === 0 && (
+                  {conversationList.length === 0 && (
                     <tr><td colSpan={4} className="empty-state"><p>Sin conversaciones aún</p></td></tr>
                   )}
                 </tbody>
@@ -109,7 +110,7 @@ export default function Dashboard() {
                   <tr><th>Fecha</th><th>Hora</th><th>Ocupación</th><th>Estado</th></tr>
                 </thead>
                 <tbody>
-                  {slots.slice(0, 8).map(s => {
+                  {slotList.slice(0, 8).map(s => {
                     const pct = Math.round((s.current_orders / s.max_orders) * 100);
                     return (
                       <tr key={s.id}>
@@ -124,7 +125,7 @@ export default function Dashboard() {
                       </tr>
                     );
                   })}
-                  {slots.length === 0 && (
+                  {slotList.length === 0 && (
                     <tr><td colSpan={4} className="empty-state"><p>Sin slots generados</p></td></tr>
                   )}
                 </tbody>
